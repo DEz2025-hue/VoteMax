@@ -7,6 +7,7 @@ import { json } from 'express';
 loadEnv({ path: ['.env.local', '../../.env.local', '.env', '../../.env'], quiet: true });
 import { AppModule } from './app.module';
 import { logEvent } from './common/logger';
+import { parseAllowedOrigins } from './common/cors';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, { logger: false });
@@ -14,7 +15,8 @@ async function bootstrap(): Promise<void> {
   // the 100kb default cannot hold a 10k-row register. This runs before
   // Nest's own parser, which then skips the already-parsed body.
   app.use(json({ limit: '8mb' }));
-  app.enableCors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000' });
+  const allowedOrigins = parseAllowedOrigins();
+  app.enableCors({ origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins });
   // Security headers on every API response; API returns JSON only.
   app.use((_req: unknown, res: { setHeader: (k: string, v: string) => void }, next: () => void) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
