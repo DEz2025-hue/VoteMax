@@ -11,6 +11,8 @@ import { prepareCandidatePhoto } from '../../lib/image';
 import { apiRequest } from '../../lib/http';
 import { friendlyFromUnknown } from '../../lib/errors';
 import { Icon } from '../../components/icons';
+import { GetStartedCard, NextStepStrip } from '../../components/guide';
+import { buildGuide, type GuideTarget } from '../../lib/guide';
 import { ConsoleShell, Kpi, Panel } from '../../components/saas';
 import { plainAction, plainActor, plainOutcome, plainRule, plainSignal, plainTarget } from '../../lib/plain';
 import { clearSession, fetchPrincipal, isPlatformOnly, signOut as apiSignOut, SIGNOUT_EVENT } from '../../lib/auth';
@@ -319,6 +321,17 @@ export default function AdminPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, section, electionId, election?.state]);
 
+  // The Get started checklist needs the approvals and count status once voting is over, even when the
+  // Results page is not open. Refresh them now and every 20 seconds while that stage is on screen.
+  useEffect(() => {
+    if (!signedIn || !electionId || section === 'results') return;
+    if (!['CLOSED', 'TALLIED', 'RECOUNT', 'VERIFIED', 'CERTIFIED'].includes(election?.state ?? '')) return;
+    void refreshResults().catch(() => undefined);
+    const t = setInterval(() => void refreshResults().catch(() => undefined), 20000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, electionId, section, election?.state]);
+
   // Resumed wizard sessions may land on step 3 while the election is still
   // DRAFT/CONFIGURED - walk it forward to REGISTRATION so imports work.
   useEffect(() => {
@@ -591,6 +604,28 @@ export default function AdminPage() {
 
   const visibleSections = SECTIONS.filter((s) => sectionAllowed(SECTION_CAPS[s.id]));
   const activeSection: Section = visibleSections.some((s) => s.id === section) ? section : 'overview';
+  const guide = buildGuide({
+    canConfigure: capOrg('election.configure'),
+    canVerify: capOrg('tally.verify'),
+    hasElections: elections.length > 0,
+    election: election ? {
+      state: election.state, name: election.name,
+      positions: election.positions.length,
+      candidates: election.positions.reduce((n, p) => n + (p.candidates?.length ?? 0), 0),
+      hasWindow: !!election.votingOpensAt && !!election.votingClosesAt,
+      votingOpensAt: election.votingOpensAt, votingClosesAt: election.votingClosesAt,
+      autoOpen: election.autoOpen, registerTotal: election.register.total,
+    } : null,
+    invited: notifyBatches.some((b) => b.kind === 'invite' && b.status !== 'failed'),
+    tallyApprovals: approvals.filter((a) => a.kind === 'tally').length,
+    certifyApprovals: approvals.filter((a) => a.kind === 'certify').length,
+    counted: !!report?.tallyHash,
+  });
+  function goGuide(target: GuideTarget) {
+    if (target.startNew) startNewElection();
+    setSection(target.section);
+    if (target.wizardStep && electionId && target.section === 'setup') goWizardStep(target.wizardStep);
+  }
   const voterEditable = !!election && ['REGISTRATION', 'REGISTER_FROZEN', 'READY', 'OPEN', 'SUSPENDED'].includes(election.state);
   const configEditable = !!election && ['DRAFT', 'CONFIGURED', 'REGISTRATION'].includes(election.state);
 
@@ -884,6 +919,9 @@ export default function AdminPage() {
             </Alert>
           );
         })()}
+          {(activeSection === 'setup' || activeSection === 'voters' || activeSection === 'results') && (
+            <NextStepStrip guide={guide} section={activeSection} onGo={goGuide} />
+          )}
           {activeSection === 'organization' && (
             <Card title="Organization">
               <form onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget);
@@ -1662,6 +1700,7 @@ export default function AdminPage() {
 
           {activeSection === 'overview' && (
             <>
+              <GetStartedCard guide={guide} electionName={election?.name} onGo={goGuide} />
               <div className="ps-kpis">
                 <Kpi icon="building" label="Organization" value={orgId ? 'Connected' : 'Not set'} note={orgSlug ? `voter code: ${orgSlug}` : undefined} />
                 <Kpi icon="calendar" label="Election" value={election ? election.name : 'None'} note={election ? election.state : 'select or create'} tone="navy" />
